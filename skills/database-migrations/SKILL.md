@@ -191,8 +191,8 @@ For operations Prisma cannot express (concurrent indexes, data backfills). Prism
 -- migrations/20240115_add_email_index/migration.sql
 -- Prisma has no general no-transaction switch. Keep this as the ONLY
 -- statement in the file (no other DDL, SET, or BEGIN/COMMIT): CONCURRENTLY
--- fails inside a transaction block, and a multi-statement file runs in an
--- implicit one. Verify against your pinned Prisma version before deploying.
+-- fails inside a transaction block, and transaction wrapping depends on your
+-- pinned Prisma engine version. Verify against your pinned Prisma version before deploying.
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_users_email ON users (email);
 ```
 

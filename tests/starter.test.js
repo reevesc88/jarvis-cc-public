@@ -422,7 +422,7 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
   assert.ok(useQueryBlock, 'useQuery snippet present');
 
   function stripTs(code) {
-    return code
+    let stripped = code
       .replace(/interface\s+\w+(?:<[^>]+>)?\s*\{[\s\S]*?\n\}\n*/g, '')
       .replace(/\/\/ Usage[\s\S]*$/m, '')
       .replace(/export function DataLoader<T>\(\{\s*url,\s*children\s*\}:\s*DataLoaderProps<T>\)/, 'function DataLoader({ url, children })')
@@ -431,6 +431,9 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
       .replace(/useRef<[^>]+>/g, 'useRef')
       .replace(/\bas Error\b/g, '')
       .replace(/return <>\{children\(data, loading, error\)\}<\/>/, 'return children(data, loading, error)');
+    assert.doesNotMatch(stripped, /<T(?:Props<T>)?>/);
+    assert.doesNotMatch(stripped, /:\s*(?:DataLoaderProps|UseQueryOptions)/);
+    return stripped;
   }
 
   function createHarness(fnSource, fnName) {
@@ -462,7 +465,8 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
         const prev = slots[idx];
         if (!prev || !deps || !depsEqual(prev.deps, deps)) {
           pendingLayout.push(() => {
-            if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+            const current = slots[idx];
+            if (current && typeof current.cleanup === 'function') current.cleanup();
             const cleanup = effect();
             slots[idx] = { deps, cleanup };
           });
@@ -473,7 +477,8 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
         const prev = slots[idx];
         if (!prev || !deps || !depsEqual(prev.deps, deps)) {
           pendingPassive.push(() => {
-            if (prev && typeof prev.cleanup === 'function') prev.cleanup();
+            const current = slots[idx];
+            if (current && typeof current.cleanup === 'function') current.cleanup();
             const cleanup = effect();
             slots[idx] = { deps, cleanup };
           });
@@ -501,7 +506,13 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
         return fn(...args);
       },
       unmount() {
-        for (const s of slots) if (s && typeof s.cleanup === 'function') s.cleanup();
+        for (const s of slots) {
+          if (s && typeof s.cleanup === 'function') {
+            const cleanup = s.cleanup;
+            s.cleanup = undefined;
+            cleanup();
+          }
+        }
       },
     };
   }
@@ -545,6 +556,7 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
   renderLoader('/api/unmount');
   loaderHarness.flushEffects();
   loaderHarness.unmount();
+  assert.equal(calls[2].signal.aborted, true);
   calls[2].reject(new Error('late failure'));
   await new Promise(r => setImmediate(r));
   assert.equal(readLoader('/api/unmount').error, null);
@@ -579,6 +591,28 @@ test('frontend-patterns DataLoader and useQuery snippets prevent stale async req
   q3.reject('stale-string-error');
   await new Promise(r => setImmediate(r));
   assert.equal(queryHarness.read('k3', () => q3.promise, { enabled: false }).error, null);
+
+  // Active-request error conversion: verifies Error instances, non-Error string conversion, and onError callback
+  const qError = deferred();
+  const errorSeen = [];
+  queryHarness.render('kError', () => qError.promise, { onError: e => errorSeen.push(e) });
+  queryHarness.flushEffects();
+  const sampleError = new Error('boom');
+  qError.reject(sampleError);
+  await new Promise(r => setImmediate(r));
+  const errState = queryHarness.read('kError', () => qError.promise, {});
+  assert.equal(errState.error, sampleError);
+  assert.equal(errorSeen[0], sampleError);
+
+  const qString = deferred();
+  queryHarness.render('kString', () => qString.promise, { onError: e => errorSeen.push(e) });
+  queryHarness.flushEffects();
+  qString.reject('string rejection');
+  await new Promise(r => setImmediate(r));
+  const strState = queryHarness.read('kString', () => qString.promise, {});
+  assert.ok(strState.error instanceof Error);
+  assert.equal(strState.error.message, 'string rejection');
+  assert.equal(errorSeen[1], strState.error);
 
   // Manual concurrent refetch() calls: only the second refetch commits state, and unmount drops late completion
   const r1 = deferred();
@@ -638,12 +672,21 @@ test('e2e-testing playwright.config snippet enables webServer only for local tar
   const stagingCfg = evalConfig({ BASE_URL: 'https://staging.example.com', CI: 'true' });
   assert.equal(stagingCfg.use.baseURL, 'https://staging.example.com');
   assert.equal(stagingCfg.webServer, undefined);
+
+  const ipv6Cfg = evalConfig({ BASE_URL: 'http://[::1]:3000' });
+  assert.equal(ipv6Cfg.use.baseURL, 'http://[::1]:3000');
+  assert.equal(ipv6Cfg.webServer?.url, 'http://[::1]:3000');
+
+  const invalidUrlCfg = evalConfig({ BASE_URL: 'not a url' });
+  assert.equal(invalidUrlCfg.webServer, undefined);
 });
 
 test('cookbook workflow snippets pin actions to full SHAs and document pinned installs and host-dependent memory', () => {
   for (const rel of ['skills/e2e-testing/SKILL.md', 'skills/deployment-patterns/SKILL.md', '.github/workflows/ci.yml', '.github/workflows/agentshield-security.yml']) {
     const text = fs.readFileSync(path.join(root, rel), 'utf8');
-    const uses = [...text.matchAll(/^\s*-\s*uses:\s*(\S+)/gm)].map(m => m[1]);
+    const uses = [...text.matchAll(/^\s*(?:-\s*)?uses:\s*(\S+)/gm)]
+      .map(m => m[1])
+      .filter(action => !action.startsWith('./') && !action.startsWith('docker://'));
     assert.ok(uses.length > 0, `expected uses: entries in ${rel}`);
     for (const ref of uses) {
       assert.match(ref, /^[^@]+@[0-9a-f]{40}$/, `unpinned action ${ref} in ${rel}`);

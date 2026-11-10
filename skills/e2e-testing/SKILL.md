@@ -65,7 +65,10 @@ export class ItemsPage {
   async search(query: string) {
     const response = this.page.waitForResponse(resp => resp.url().includes('/api/search'))
     await this.searchInput.fill(query)
-    await response
+    await (await response).finished()
+    await expect(
+      this.itemCards.first().or(this.page.locator('[data-testid="no-results"]'))
+    ).toBeVisible()
   }
 
   async getItemCount() {
@@ -91,10 +94,10 @@ test.describe('Item Search', () => {
   test('should search by keyword', async ({ page }) => {
     await itemsPage.search('test')
 
+    await expect(itemsPage.itemCards.first()).toContainText(/test/i)
     const count = await itemsPage.getItemCount()
     expect(count).toBeGreaterThan(0)
 
-    await expect(itemsPage.itemCards.first()).toContainText(/test/i)
     await page.screenshot({ path: 'artifacts/search-results.png' })
   })
 
@@ -102,7 +105,7 @@ test.describe('Item Search', () => {
     await itemsPage.search('xyznonexistent123')
 
     await expect(page.locator('[data-testid="no-results"]')).toBeVisible()
-    expect(await itemsPage.getItemCount()).toBe(0)
+    await expect(itemsPage.itemCards).toHaveCount(0)
   })
 })
 ```
@@ -258,8 +261,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
       - run: npm ci
